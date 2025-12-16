@@ -1,0 +1,133 @@
+
+from flask import Flask, render_template_string, request, redirect, url_for
+import redis
+import uuid
+
+app = Flask(__name__)
+
+r = redis.Redis(
+    host='localhost',
+    port=6379,
+    db=0,
+    decode_responses=True
+)
+
+LIBROS_KEY = "libros"
+
+class DBManager:
+    def agregar_libro(self, titulo, autor, genero, leido):
+        libro_id = str(uuid.uuid4())[:8]
+        libro = {
+            "titulo": titulo,
+            "autor": autor,
+            "genero": genero,
+            "leido": "1" if leido else "0"
+        }
+        r.hset(f"libro:{libro_id}", mapping=libro)
+        r.sadd(LIBROS_KEY, libro_id)
+
+    def obtener_todos_libros(self):
+        libros = []
+        for libro_id in r.smembers(LIBROS_KEY):
+            libro = r.hgetall(f"libro:{libro_id}")
+            libro['id'] = libro_id
+            libros.append(libro)
+        return sorted(libros, key=lambda x: x['titulo'])
+
+    def actualizar_estado(self, libro_id):
+        key = f"libro:{libro_id}"
+        estado_actual = r.hget(key, 'leido')
+        nuevo_estado = '0' if estado_actual == '1' else '1'
+        r.hset(key, 'leido', nuevo_estado)
+
+    def eliminar_libro(self, libro_id):
+        r.delete(f"libro:{libro_id}")
+        r.srem(LIBROS_KEY, libro_id)
+
+
+db = DBManager()
+
+HTML_BASE = """
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Biblioteca Personal</title>
+    <style>
+        body { font-family: Arial; margin: 40px; }
+        table { border-collapse: collapse; width: 100%; }
+        th, td { border: 1px solid #ccc; padding: 8px; text-align: center; }
+        th { background-color: #f2f2f2; }
+        a { text-decoration: none; }
+        button { padding: 4px 8px; }
+    </style>
+</head>
+<body>
+    <h1>📚 Biblioteca Personal</h1>
+
+    <form method="post" action="/agregar">
+        <input name="titulo" placeholder="Título" required>
+        <input name="autor" placeholder="Autor" required>
+        <input name="genero" placeholder="Género">
+        <label>
+            <input type="checkbox" name="leido"> Leído
+        </label>
+        <button type="submit">Agregar</button>
+    </form>
+
+    <br>
+
+    <table>
+        <tr>
+            <th>Título</th>
+            <th>Autor</th>
+            <th>Género</th>
+            <th>Estado</th>
+            <th>Acciones</th>
+        </tr>
+        {% for libro in libros %}
+        <tr>
+            <td>{{ libro.titulo }}</td>
+            <td>{{ libro.autor }}</td>
+            <td>{{ libro.genero }}</td>
+            <td>{{ 'Leído' if libro.leido == '1' else 'No leído' }}</td>
+            <td>
+                <a href="/toggle/{{ libro.id }}">🔄</a>
+                <a href="/eliminar/{{ libro.id }}">🗑️</a>
+            </td>
+        </tr>
+        {% endfor %}
+    </table>
+</body>
+</html>
+"""
+
+@app.route('/')
+def index():
+    libros = db.obtener_todos_libros()
+    return render_template_string(HTML_BASE, libros=libros)
+
+
+@app.route('/agregar', methods=['POST'])
+def agregar():
+    titulo = request.form['titulo']
+    autor = request.form['autor']
+    genero = request.form.get('genero', '')
+    leido = 'leido' in request.form
+    db.agregar_libro(titulo, autor, genero, leido)
+    return redirect(url_for('index'))
+
+
+@app.route('/toggle/<libro_id>')
+def toggle_estado(libro_id):
+    db.actualizar_estado(libro_id)
+    return redirect(url_for('index'))
+
+
+@app.route('/eliminar/<libro_id>')
+def eliminar(libro_id):
+    db.eliminar_libro(libro_id)
+    return redirect(url_for('index'))
+
+if __name__ == '__main__':
+    app.run(debug=True)
